@@ -139,40 +139,53 @@ func benchChDBNgram() {
 
 // ── Benchmark 3: chDB session MergeTree (ngramDistance) ──────────────────────
 
+const createContentTable = `CREATE TABLE IF NOT EXISTS search.content (
+	id            UInt64,
+	username      String,
+	display_name  String,
+	email         String,
+	content_title String,
+	content_body  String,
+	category      String,
+	like_count    UInt32,
+	view_count    UInt32,
+	comment_count UInt32,
+	is_deleted    UInt8,
+	created_at    String
+) ENGINE = MergeTree() ORDER BY id`
+
+const insertContent = `INSERT INTO search.content
+	(id, username, display_name, email, content_title, content_body,
+	 category, like_count, view_count, comment_count, is_deleted, created_at)
+	SELECT id, username, display_name, email, content_title, content_body,
+	       category, like_count, view_count, comment_count, is_deleted, created_at
+	FROM file(%s, CSVWithNames, %s)`
+
 func setupChDBSessionNgram(session *chdb.Session) error {
-	ddl := []string{
-		`CREATE DATABASE IF NOT EXISTS search`,
-		`CREATE TABLE IF NOT EXISTS search.content (
-			id            UInt64,
-			username      String,
-			display_name  String,
-			email         String,
-			content_title String,
-			content_body  String,
-			category      String,
-			like_count    UInt32,
-			view_count    UInt32,
-			comment_count UInt32,
-			is_deleted    UInt8,
-			created_at    String
-		) ENGINE = MergeTree() ORDER BY id`,
+	if _, err := session.Query(`CREATE DATABASE IF NOT EXISTS search`, "CSV"); err != nil {
+		return fmt.Errorf("create db: %w", err)
 	}
-	for _, s := range ddl {
-		if _, err := session.Query(s, "CSV"); err != nil {
-			return fmt.Errorf("DDL: %w", err)
-		}
+	if _, err := session.Query(createContentTable, "CSV"); err != nil {
+		return fmt.Errorf("create table: %w", err)
 	}
+
 	res, err := session.Query(`SELECT count() FROM search.content`, "CSV")
 	if err != nil {
 		return fmt.Errorf("count: %w", err)
 	}
 	if strings.TrimSpace(string(res.Buf())) != "0" {
-		return nil
+		// Validate that like_count actually holds numeric data
+		probe, probeErr := session.Query(`SELECT max(like_count) FROM search.content`, "CSV")
+		if probeErr == nil && strings.TrimSpace(string(probe.Buf())) != "" {
+			return nil
+		}
+		fmt.Println("  [setup] detected corrupted data, rebuilding table...")
+		session.Query(`DROP TABLE IF EXISTS search.content`, "CSV")
+		session.Query(createContentTable, "CSV")
 	}
+
 	fmt.Println("  [setup] loading 1M rows into chDB MergeTree (first run, may take ~30s)...")
-	_, err = session.Query(fmt.Sprintf(
-		`INSERT INTO search.content SELECT * FROM file(%s, CSVWithNames, %s)`,
-		csvFile, csvSchema), "CSV")
+	_, err = session.Query(fmt.Sprintf(insertContent, csvFile, csvSchema), "CSV")
 	return err
 }
 

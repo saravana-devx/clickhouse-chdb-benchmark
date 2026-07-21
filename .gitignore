@@ -1,2 +1,6 @@
 /chdb_data/*
 /chdb_data_ngram/*
+
+data.csv
+data_embed.csv
+embeddings.csv
